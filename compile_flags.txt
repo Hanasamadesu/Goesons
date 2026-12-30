@@ -1,0 +1,5 @@
+-xc++
+-std=c++20
+-I/data/data/com.termux/files/home/buildtools/games-activity-3.0.5/prefab/modules/game-activity/include
+-idirafter
+/data/data/com.termux/files/home/buildtools/khronos

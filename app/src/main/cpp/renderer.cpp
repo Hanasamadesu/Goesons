@@ -1,5 +1,6 @@
 #include "renderer.h"
 #include "math3d.h"
+
 #include <android/log.h>
 #include <cstddef>
 #include <string>
@@ -10,43 +11,6 @@
 namespace {
 
 constexpr float kPi = 3.14159265359f;
-
-const char* kVertexShader = R"(#version 300 es
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aNormal;
-layout(location = 2) in vec3 aColor;
-
-uniform mat4 uMVP;
-uniform mat4 uModel;
-
-out vec3 vNormal;
-out vec3 vColor;
-
-void main() {
-    gl_Position = uMVP * vec4(aPos, 1.0);
-    vNormal = mat3(uModel) * aNormal;
-    vColor = aColor;
-}
-)";
-
-const char* kFragmentShader = R"(#version 300 es
-precision mediump float;
-
-in vec3 vNormal;
-in vec3 vColor;
-
-uniform vec3 uLightDir;
-
-out vec4 fragColor;
-
-void main() {
-    vec3 n = normalize(vNormal);
-    vec3 l = normalize(uLightDir);
-    float diffuse = max(dot(n, l), 0.0);
-    float ambient = 0.25;
-    fragColor = vec4(vColor * (ambient + diffuse * 0.85), 1.0);
-}
-)";
 
 struct Vertex {
     float px, py, pz;
@@ -90,6 +54,12 @@ constexpr Vertex kCubeVertices[] = {
     { 0.5f, -0.5f, -0.5f,  0.0f, -1.0f,  0.0f,  0.20f, 0.78f, 0.78f},
     { 0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,  0.20f, 0.78f, 0.78f},
     {-0.5f, -0.5f,  0.5f,  0.0f, -1.0f,  0.0f,  0.20f, 0.78f, 0.78f},
+
+    // Floor - light grey
+    {-3.0f, -1.1f,  3.0f,  0.0f,  1.0f,  0.0f,  0.72f, 0.72f, 0.76f},
+    { 3.0f, -1.1f,  3.0f,  0.0f,  1.0f,  0.0f,  0.72f, 0.72f, 0.76f},
+    { 3.0f, -1.1f, -3.0f,  0.0f,  1.0f,  0.0f,  0.72f, 0.72f, 0.76f},
+    {-3.0f, -1.1f, -3.0f,  0.0f,  1.0f,  0.0f,  0.72f, 0.72f, 0.76f},
 };
 
 constexpr uint16_t kCubeIndices[] = {
@@ -99,6 +69,7 @@ constexpr uint16_t kCubeIndices[] = {
     12, 13, 14,  12, 14, 15,  // Left
     16, 17, 18,  16, 18, 19,  // Top
     20, 21, 22,  20, 22, 23,  // Bottom
+    24, 25, 26,  24, 26, 27,  // Floor
 };
 
 }  // namespace
@@ -157,12 +128,20 @@ bool Renderer::init(AAssetManager* asset_manager) {
     destroy();
     asset_manager_ = asset_manager;
 
-    program_ = createProgram(kVertexShader, kFragmentShader);
+    // Shaders live in app/src/main/assets/
+    const std::vector<uint8_t> vs = loadAsset("shader.vert");
+    const std::vector<uint8_t> fs = loadAsset("shader.frag");
+    if (vs.empty() || fs.empty()) return false;
+    // The files aren't null-terminated, so copy them into strings
+    program_ = createProgram(std::string(vs.begin(), vs.end()).c_str(),
+                             std::string(fs.begin(), fs.end()).c_str());
     if (!program_) return false;
 
     u_mvp_ = glGetUniformLocation(program_, "uMVP");
     u_model_ = glGetUniformLocation(program_, "uModel");
     u_light_dir_ = glGetUniformLocation(program_, "uLightDir");
+    u_cube_ = glGetUniformLocation(program_, "uCube");
+    u_is_floor_ = glGetUniformLocation(program_, "uIsFloor");
 
     glGenVertexArrays(1, &vao_);
     glGenBuffers(1, &vbo_);
@@ -212,7 +191,9 @@ void Renderer::render(float yaw, float pitch) {
 
     const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
     const math3d::Mat4 proj = math3d::perspective(60.0f * (kPi / 180.0f), aspect, 0.1f, 100.0f);
-    const math3d::Mat4 view = math3d::translate(0.0f, 0.0f, -3.0f);
+    // Look down a little so the floor is visible
+    const math3d::Mat4 view = math3d::multiply(math3d::translate(0.0f, 0.0f, -3.5f),
+                                               math3d::rotateX(0.45f));
     const math3d::Mat4 model = math3d::multiply(math3d::rotateY(yaw), math3d::rotateX(pitch));
     const math3d::Mat4 mvp = math3d::multiply(proj, math3d::multiply(view, model));
 
@@ -222,8 +203,18 @@ void Renderer::render(float yaw, float pitch) {
     glUniform3f(u_light_dir_, 0.4f, 0.8f, 0.6f);
 
     glBindVertexArray(vao_);
-    glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(sizeof(kCubeIndices) / sizeof(uint16_t)),
-                   GL_UNSIGNED_SHORT, nullptr);
+    glUniformMatrix4fv(u_cube_, 1, GL_FALSE, model.m);
+    glUniform1i(u_is_floor_, 0);
+    glDrawElements(GL_TRIANGLES, 36, GL_UNSIGNED_SHORT, nullptr);
+
+    // The floor doesn't rotate with the cube
+    const math3d::Mat4 floor_mvp = math3d::multiply(proj, view);
+    const math3d::Mat4 fixed = math3d::identity();
+    glUniformMatrix4fv(u_mvp_, 1, GL_FALSE, floor_mvp.m);
+    glUniformMatrix4fv(u_model_, 1, GL_FALSE, fixed.m);
+    glUniform1i(u_is_floor_, 1);
+    glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT,
+                   reinterpret_cast<const void*>(36 * sizeof(uint16_t)));
     glBindVertexArray(0);
 }
 
@@ -239,6 +230,8 @@ void Renderer::destroy() {
     u_mvp_ = -1;
     u_model_ = -1;
     u_light_dir_ = -1;
+    u_cube_ = -1;
+    u_is_floor_ = -1;
 }
 
 std::vector<uint8_t> Renderer::loadAsset(const char* path) const {

@@ -27,6 +27,8 @@ private:
     GLint u_mvp_ = -1;
     GLint u_model_ = -1;
     GLint u_light_dir_ = -1;
+    GLint u_cube_ = -1;
+    GLint u_is_floor_ = -1;
     int width_ = 1;
     int height_ = 1;
 };
